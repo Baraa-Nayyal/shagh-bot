@@ -2162,11 +2162,208 @@ async def add_team_points_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
 
 
+
+async def submit(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_group_chat(update):
+        await reply_same_place(update, "أمر /submit يعمل داخل المجموعة فقط.")
+        return
+
+    user = update.effective_user
+    chat = update.effective_chat
+    message = update.effective_message
+    if not user or not chat or not message or not message.text:
+        return
+
+    if not get_user_active(chat.id, user.id):
+        await reply_same_place(update, "لازم تكون مسجلاً في المجموعة أولاً عبر /register.")
+        return
+
+    lines = message.text.splitlines()
+    if not lines or not lines[0].strip().split()[0].startswith("/submit"):
+        await reply_same_place(update, "الصيغة غير صحيحة. أرسل /submit ثم الأقسام الخمسة بالترتيب.")
+        return
+
+    required_sections = [
+        "- دراسة:",
+        "- كورسات:",
+        "- التاسكات:",
+        "- المهارات الجانبية:",
+        "- الاجتماعات:",
+    ]
+    body_lines = lines[1:]
+    positions = [i for i, line in enumerate(body_lines) if line.strip() in required_sections]
+
+    if len(positions) != len(required_sections):
+        await reply_same_place(
+            update,
+            "تم رفض التوثيق: يجب كتابة الأقسام الخمسة كاملة، مرة واحدة، وبنفس الصيغة والترتيب المطلوب."
+        )
+        return
+
+    if [body_lines[i].strip() for i in positions] != required_sections:
+        await reply_same_place(update, "تم رفض التوثيق: ترتيب الأقسام غير صحيح.")
+        return
+
+    if any(line.strip() for line in body_lines[:positions[0]]):
+        await reply_same_place(update, "تم رفض التوثيق: يوجد نص خارج الأقسام المطلوبة.")
+        return
+
+    values = {}
+    for index, section in enumerate(required_sections):
+        start = positions[index] + 1
+        end = positions[index + 1] if index + 1 < len(positions) else len(body_lines)
+        value = "\n".join(body_lines[start:end]).strip()
+        if not value:
+            await reply_same_place(update, f"تم رفض التوثيق: قسم {section[2:-1]} فارغ.")
+            return
+        values[section] = value
+
+    today = date.today().isoformat()
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT OR IGNORE INTO daily_submissions
+            (user_id, group_id, username, name, submit_date, study, courses, tasks, side_skills, meetings, submitted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user.id,
+                chat.id,
+                user.username or "",
+                user.full_name or user.first_name or "User",
+                today,
+                values[required_sections[0]],
+                values[required_sections[1]],
+                values[required_sections[2]],
+                values[required_sections[3]],
+                values[required_sections[4]],
+                now_iso,
+            ),
+        )
+        inserted = cur.rowcount == 1
+        conn.commit()
+
+    if not inserted:
+        await reply_same_place(update, "تم تسجيل إنجازك اليوم مسبقاً. الإرسال مرة واحدة يومياً ولا يمكن التعديل.")
+        return
+
+    await reply_same_place(update, "تم توثيق إنجازك اليومي بنجاح ✅ لا يمكن تعديل التوثيق بعد إرساله.")
+
+
+async def export_daily(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    chat = update.effective_chat
+    if not user or not chat:
+        return
+
+    if chat.type != ChatType.PRIVATE:
+        await reply_same_place(update, "أرسل الأمر للبوت على الخاص.")
+        return
+
+    if not is_admin(user.id):
+        await reply_same_place(update, "هذا الأمر متاح للأدمن فقط.")
+        return
+
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    today = date.today().isoformat()
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT d.submit_date, COALESCE(g.title, CAST(d.group_id AS TEXT)) AS group_title,
+                   d.name, d.username, d.study, d.courses, d.tasks, d.side_skills, d.meetings
+            FROM daily_submissions d
+            LEFT JOIN groups_data g ON g.group_id = d.group_id
+            WHERE d.submit_date = ?
+            ORDER BY group_title COLLATE NOCASE, d.name COLLATE NOCASE
+            """,
+            (today,),
+        )
+        rows = cur.fetchall()
+
+    if not rows:
+        await reply_same_place(update, f"لا توجد توثيقات مسجلة بتاريخ {today}.")
+        return
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Daily Submissions"
+    headers = ["Date", "Group", "Name", "Username", "Study", "Courses", "Tasks", "Side Skills", "Meetings"]
+    sheet.append(headers)
+
+    for cell in sheet[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="168AAD")
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    for row in rows:
+        sheet.append([
+            row["submit_date"],
+            row["group_title"],
+            row["name"],
+            f"@{row['username']}" if row["username"] else "",
+            row["study"],
+            row["courses"],
+            row["tasks"],
+            row["side_skills"],
+            row["meetings"],
+        ])
+
+    widths = [14, 24, 24, 22, 40, 40, 40, 40, 40]
+    for column, width in enumerate(widths, start=1):
+        sheet.column_dimensions[chr(64 + column)].width = width
+    for row in sheet.iter_rows(min_row=2):
+        for cell in row:
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+
+    output = BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    output.name = f"daily_submissions_{today}.xlsx"
+
+    await context.bot.send_document(
+        chat_id=user.id,
+        document=output,
+        filename=output.name,
+        caption=f"تقرير الإنجاز اليومي — {today}\nعدد التوثيقات: {len(rows)}",
+    )
+
+
+def init_submit_db():
+    with db_conn() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS daily_submissions (
+                user_id INTEGER NOT NULL,
+                group_id INTEGER NOT NULL,
+                username TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL,
+                submit_date TEXT NOT NULL,
+                study TEXT NOT NULL,
+                courses TEXT NOT NULL,
+                tasks TEXT NOT NULL,
+                side_skills TEXT NOT NULL,
+                meetings TEXT NOT NULL,
+                submitted_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, group_id, submit_date)
+            )
+            """
+        )
+        conn.commit()
+
 def main():
     if not TOKEN:
         raise RuntimeError("Set TOKEN environment variable")
 
     init_db()
+    init_submit_db()
 
     app = Application.builder().token(TOKEN).build()
 
@@ -2204,6 +2401,8 @@ def main():
     app.add_handler(CommandHandler("pair", pair))
     app.add_handler(CommandHandler("checkout_teams", checkout_teams))
     app.add_handler(CommandHandler("unpair", unpair))
+    app.add_handler(CommandHandler("submit", submit))
+    app.add_handler(CommandHandler("export_daily", export_daily))
     # app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, welcome))
 
     print("Bot is running...")
