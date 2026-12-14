@@ -1248,37 +1248,36 @@ async def promote(update: Update, context: ContextTypes.DEFAULT_TYPE):
     username = f"@{target.username}" if target.username else target.first_name
 
     study_messages = [
-        f"""
-        🏅 إنجاز دراسي مميز للمستخدم {username}!
+    f"""
+    🏅إنجاز دراسي جديد للمستخدم {username}!
 
-        نحب اليوم نحتفي بالتزامك وقدرتك على إنجاز جميع مهامك بنجاح وبدون أي تراكم 💙
+    اليوم منحب نوقف شوي عند ساعات الدراسة والجهد اللي بذلته، ونقلك إنجازك بيستحق التقدير 💙    
 
-        📚 أنهيت مهامك ضمن الوقت المحدد.
-        ⚡ حافظت على استمراريتك وتنظيمك.
-        🌱 ونجحت في إدارة وقتك بطريقة سمحت لك بإنجاز مسؤولياتك والحصول على وقت للراحة دون ضغط المهام المؤجلة.
+    📚 كل محاضرة خلصتها هي خطوة جديدة بطريقك
+    وكل ساعة قضيتها بين الكتب والملاحظات عم تضيف لك معرفة وخبرة
+    ⚡ والتزامك بالدراسة، حتى بالأيام اللي بكون فيها التعب أكبر من الحماس هو بحد ذاته إنجاز، ووقتك اللي عم تعطيه لشغوف رغم الضغط منقدّره جداً.
 
-        الإنجاز الحقيقي مو بس إنك تخلص مهامك، بل إنك تقدر تحافظ على توازنك بين الدراسة والراحة.
+    لا تستهين بالوقت اللي عم تستثمره بنفسك، ولا بالخطوات الصغيرة اللي عم تعملها كل يوم .
 
-        تستحق هالراحة، وتستحق مكافأة تقديراً لالتزامك وجهدك 🎁
+    كمّل بنفس الهمة، وخلي كل يوم يكون فيه شي جديد تتعلمه وتفتخر إنك أنجزته   🌟
 
-        شغوف يقدّر إنجازاتك ويفتخر باستمرارك 🤍
-        """,
+    شغوف فخور بإنجازاتك دائماً 🤍
+    """,
 
-        f"""
-        💙 شغوف يحتفي بإنجاز جديد للمستخدم {username}!
+    f"""
+    💙 شغوف حابب يحتفل بإنجاز جديد للمستخدم {username}!
 
-        إنجاز جميع المهام دون تأخير أو تراكم هو دليل على الالتزام والتنظيم الجيد للوقت.
+    وراء كل ساعة دراسة في وقت وجهد وتركيز، ووراء كل محاضرة بتخلصها في خطوة جديدة عم تقطعها برحلتك.
 
-        📚 أنهيت المطلوب منك بنجاح.
-        ⚡ حافظت على تقدمك دون تأجيل.
-        🌱 وصلت لنهاية مهامك وأنت مرتاح، دون ضغوط ناتجة عن تراكم الأعمال.
+    📚 تعب اليوم هو معرفة بتضل معك لبكرا.
+    ⚡ استمرارك بالتعلم والتزامك بوقتك شي كتير حلو.
+    🌱 وحتى الوقت اللي عم تخصصه لشغوف وسط انشغالاتك وضغط دراستك، منلاحظه ومنقدّره كتير.
 
-        هذا النوع من الالتزام يستحق التقدير، والأجمل أنك منحت نفسك فرصة للراحة بعد إنجاز مسؤولياتك.
+    لا تقارن تقدمك بحدا، ولا تستعجل النتائج، المهم إنك كل يوم عم تضيف شي جديد لنفسك.
 
-        خذ وقتك بالراحة واستمتع بإنجازك، فأنت تستحق مكافأة على هذا الالتزام 🎁
-
-        شغوف يقدّر جهودك ويتمنى لك المزيد من الإنجازات 🤍
-        """
+    يعطيك العافية 🏅
+    شغوف دائماً بيقدّر تعبك وبيفرح بإنجازاتك 🤍
+    """
     ]
 
     text = random.choice(study_messages)
@@ -2337,6 +2336,90 @@ async def export_daily(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+export_daily_excel = export_daily
+
+
+async def export_daily(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    chat = update.effective_chat
+    if not user or not chat:
+        return
+
+    if chat.type != ChatType.PRIVATE:
+        await reply_same_place(update, "أرسل الأمر للبوت على الخاص.")
+        return
+
+    if not is_admin(user.id):
+        await reply_same_place(update, "هذا الأمر متاح للأدمن فقط.")
+        return
+
+    today = date.today().isoformat()
+    with db_conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT COALESCE(g.title, CAST(d.group_id AS TEXT)) AS group_title,
+                   d.name, d.username, d.study, d.courses, d.tasks, d.side_skills, d.meetings
+            FROM daily_submissions d
+            LEFT JOIN groups_data g ON g.group_id = d.group_id
+            WHERE d.submit_date = ?
+            ORDER BY group_title COLLATE NOCASE, d.name COLLATE NOCASE
+            """,
+            (today,),
+        )
+        rows = cur.fetchall()
+
+    if not rows:
+        await reply_same_place(update, f"لا توجد توثيقات مسجلة بتاريخ {today}.")
+        return
+
+    sections = []
+    for row in rows:
+        username = f"@{row['username']}" if row['username'] else "بدون يوزر"
+        sections.append(
+            "\n".join([
+                f"👤 {row['name']} ({username})",
+                f"📚 دراسة:\n{row['study']}",
+                f"🎓 كورسات:\n{row['courses']}",
+                f"📝 التاسكات:\n{row['tasks']}",
+                f"💡 المهارات الجانبية:\n{row['side_skills']}",
+                f"🤝 الاجتماعات:\n{row['meetings']}",
+                f"المجموعة: {row['group_title']}",
+            ])
+        )
+
+    header = f"📋 إنجازات اليوم — {today}\nعدد التوثيقات: {len(rows)}\n\n"
+    message = header + "\n\n━━━━━━━━━━━━\n\n".join(sections)
+    max_length = 4000
+    if len(message) <= max_length:
+        await context.bot.send_message(chat_id=user.id, text=message)
+        return
+
+    chunks = []
+    current = header
+    for section in sections:
+        block = section + "\n\n━━━━━━━━━━━━\n\n"
+        if len(current) + len(block) > max_length and current != header:
+            chunks.append(current.rstrip())
+            current = header
+        while block:
+            available = max_length - len(current)
+            if available <= 0:
+                chunks.append(current.rstrip())
+                current = header
+                available = max_length - len(current)
+            current += block[:available]
+            block = block[available:]
+            if block:
+                chunks.append(current.rstrip())
+                current = header
+    if current.strip() != header.strip():
+        chunks.append(current.rstrip())
+
+    for chunk in chunks:
+        await context.bot.send_message(chat_id=user.id, text=chunk)
+
+
 def init_submit_db():
     with db_conn() as conn:
         conn.execute(
@@ -2404,6 +2487,7 @@ def main():
     app.add_handler(CommandHandler("unpair", unpair))
     app.add_handler(CommandHandler("submit", submit))
     app.add_handler(CommandHandler("export_daily", export_daily))
+    app.add_handler(CommandHandler("export_daily_excel", export_daily_excel))
     # app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, welcome))
 
     print("Bot is running...")
